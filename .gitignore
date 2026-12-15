@@ -3,7 +3,7 @@ node_modules/
 .pnp
 .pnp.js
 
-# Environment variables (Supabase keys)
+# Environment variables and secrets
 .env
 .env.local
 .env.development.local

@@ -1,4 +1,4 @@
-import type { OrderStatus, StockStatus } from '../../shared/types';
+import type { OrderStatus, StockStatus } from '../../../backend/shared/types';
 
 export function StockBadge({ status }: { status: StockStatus | 'Healthy' }) {
   if (status === 'In Stock' || status === 'Healthy') {

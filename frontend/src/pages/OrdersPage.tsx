@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { formatINR, type Order, type OrderStatus, type Product } from '../../shared/types';
+import { formatINR, type Order, type OrderStatus, type Product } from '../../../backend/shared/types';
 import { api } from '../api';
 import { OrderStatusBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';

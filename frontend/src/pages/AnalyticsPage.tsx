@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { formatINR } from '../../shared/types';
+import { formatINR } from '../../../backend/shared/types';
 import { api, type AnalyticsData } from '../api';
 import { StockBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';

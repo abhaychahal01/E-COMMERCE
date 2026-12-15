@@ -8,10 +8,14 @@ import type {
   NotificationItem,
   AgentLog,
   AppSettings,
-} from '../shared/types.ts';
+} from './shared/types.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
-const DB_PATH = path.join(DATA_DIR, 'db.json');
+const DATA_DIR = process.env.DATABASE_FILE
+  ? path.dirname(path.resolve(process.cwd(), process.env.DATABASE_FILE))
+  : path.resolve(process.cwd(), 'backend', 'data');
+const DB_PATH = process.env.DATABASE_FILE
+  ? path.resolve(process.cwd(), process.env.DATABASE_FILE)
+  : path.join(DATA_DIR, 'db.json');
 
 export function createSeedData(): DatabaseState {
   const now = new Date().toISOString();

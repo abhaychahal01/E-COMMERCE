@@ -10,7 +10,7 @@ import type {
   Product,
   ProductCategory,
   WarehouseName,
-} from '../shared/types';
+} from '../../backend/shared/types';
 
 export interface DashboardData {
   kpis: {
@@ -56,12 +56,45 @@ export interface AnalyticsData {
   topProducts: (Product & { status: string; estWeeklyRevenue: number })[];
 }
 
+export interface AuthUser {
+  email: string;
+  role: 'Admin' | 'Inventory Manager' | 'Analyst';
+}
+
+const AUTH_TOKEN_KEY = 'nova-auth-token';
+const AUTH_USER_KEY = 'nova-auth-user';
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const resolveApiUrl = (url: string) => `${API_BASE}${url}`;
+
+export function saveAuth(token: string, user: AuthUser) {
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+}
+
+export function clearAuth() {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+  window.dispatchEvent(new Event('nova-auth-cleared'));
+}
+
+export function hasAuthToken() { return Boolean(localStorage.getItem(AUTH_TOKEN_KEY)); }
+
+export function getSavedUser(): AuthUser | null {
+  try { return JSON.parse(localStorage.getItem(AUTH_USER_KEY) || 'null') as AuthUser | null; }
+  catch { return null; }
+}
+
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+  const headers = new Headers(options?.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const token = localStorage.getItem(AUTH_TOKEN_KEY);
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+  const res = await fetch(resolveApiUrl(url), {
     ...options,
+    headers,
   });
   if (!res.ok) {
+    if (res.status === 401 && !url.endsWith('/auth/login')) clearAuth();
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || 'Request failed');
   }
@@ -69,6 +102,25 @@ async function req<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  login: (email: string, password: string) =>
+    req<{ token: string; user: AuthUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  me: () => req<AuthUser>('/api/auth/me'),
+  importInventoryCsv: (csv: string) =>
+    req<{ updated: number; errors: string[] }>('/api/import/inventory', {
+      method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: csv,
+    }),
+  downloadCsv: async (url: string) => {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    const res = await fetch(resolveApiUrl(url), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error('Could not download CSV.');
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = url.includes('sales') ? 'nova-sales.csv' : 'nova-inventory.csv';
+    link.click();
+    URL.revokeObjectURL(objectUrl);
+  },
   getDashboard: (range: DateRangeKey = '30d') => req<DashboardData>(`/api/dashboard?range=${range}`),
   search: (q: string) =>
     req<{ products: Product[]; orders: Order[]; warehouses: { id: string; displayName: string; code: string }[] }>(

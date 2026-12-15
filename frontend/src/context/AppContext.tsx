@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { AppSettings, NotificationItem, Product } from '../../shared/types';
+import type { AppSettings, NotificationItem, Product } from '../../../backend/shared/types';
 import { api } from '../api';
 import { ProductModal } from '../components/ProductModal';
 

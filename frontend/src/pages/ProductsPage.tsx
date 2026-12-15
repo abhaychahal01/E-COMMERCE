@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
-import { formatINR, getStockStatus, type Product } from '../../shared/types';
-import { api } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatINR, getStockStatus, type Product } from '../../../backend/shared/types';
+import { api, getSavedUser } from '../api';
 import { StockBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';
 
 const PAGE_SIZE = 6;
 
 export function ProductsPage() {
+  const readOnly = getSavedUser()?.role === 'Analyst';
   const [products, setProducts] = useState<Product[]>([]);
   const [totalCatalogCount, setTotalCatalogCount] = useState(1248);
   const [query, setQuery] = useState('');
@@ -15,6 +16,8 @@ export function ProductsPage() {
   const [sort, setSort] = useState<'name' | 'price-desc' | 'stock-asc'>('name');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [page, setPage] = useState(1);
+  const importRef = useRef<HTMLInputElement>(null);
+  const [importMessage, setImportMessage] = useState('');
 
   const { refreshKey, triggerRefresh, openAddProductModal } = useApp();
 
@@ -90,6 +93,19 @@ export function ProductsPage() {
     URL.revokeObjectURL(url);
   }
 
+  async function importCsv(file?: File) {
+    if (!file) return;
+    try {
+      const result = await api.importInventoryCsv(await file.text());
+      setImportMessage(`${result.updated} inventory row${result.updated === 1 ? '' : 's'} updated${result.errors.length ? `; ${result.errors.length} row(s) need attention` : ''}.`);
+      triggerRefresh();
+    } catch (error) {
+      setImportMessage(error instanceof Error ? error.message : 'Could not import CSV.');
+    } finally {
+      if (importRef.current) importRef.current.value = '';
+    }
+  }
+
   const startNum = filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
   const endNum = Math.min(safePage * PAGE_SIZE, filtered.length);
 
@@ -106,8 +122,25 @@ export function ProductsPage() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-start sm:justify-end gap-2">
+          {!readOnly && <input ref={importRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(event) => void importCsv(event.target.files?.[0])} />}
+          {!readOnly && <button
+            type="button"
+            onClick={() => importRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low font-body text-label-lg shadow-sm"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">upload</span>
+            <span>Import inventory CSV</span>
+          </button>}
+          <button type="button" onClick={() => void api.downloadCsv('/api/export/sales.csv')} className="inline-flex items-center gap-2 px-3.5 py-2 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low font-body text-label-lg shadow-sm">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+            <span>Sales CSV</span>
+          </button>
+          <button type="button" onClick={() => void api.downloadCsv('/api/export/inventory.csv')} className="inline-flex items-center gap-2 px-3.5 py-2 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low font-body text-label-lg shadow-sm">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+            <span>Inventory CSV</span>
+          </button>
+          {!readOnly && selectedIds.length > 0 && (
             <button
               type="button"
               onClick={handleBulkRestock}
@@ -129,6 +162,8 @@ export function ProductsPage() {
           </button>
         </div>
       </section>
+
+      {importMessage && <p role="status" className="font-body text-body-sm text-light-on-surface-variant">{importMessage}</p>}
 
       {/* Search, Filter & Sort Toolbar */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -289,7 +324,7 @@ export function ProductsPage() {
                       <StockBadge status={status} />
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1">
+                      {!readOnly && <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => openAddProductModal(p)}
@@ -306,7 +341,7 @@ export function ProductsPage() {
                         >
                           <span className="material-symbols-outlined text-[18px]">delete</span>
                         </button>
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 );

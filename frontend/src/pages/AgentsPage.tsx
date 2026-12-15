@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgentConfig, AgentLog } from '../../shared/types';
+import type { AgentConfig, AgentLog } from '../../../backend/shared/types';
 import { api } from '../api';
 import { useApp } from '../context/AppContext';
 

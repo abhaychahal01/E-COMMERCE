@@ -4,7 +4,7 @@ import {
   type ChatMessage,
   type DatabaseState,
   type OrderStatus,
-} from '../shared/types.ts';
+} from './shared/types.ts';
 import { addAgentLog, addNotification, updateOrderStatus, updateProductStock } from './store.ts';
 
 function findProductInPrompt(db: DatabaseState, lower: string) {

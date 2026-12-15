@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "nova-inventory": {
+      "url": "http://localhost:3002/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_MCP_READ_KEY"
+      }
+    }
+  }
+}

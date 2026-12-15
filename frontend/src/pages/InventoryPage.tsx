@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { Product } from '../../shared/types';
+import type { Product } from '../../../backend/shared/types';
 import { api, type WarehouseSummary } from '../api';
 import { StockBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';

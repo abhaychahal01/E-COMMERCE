@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { AppSettings } from '../../shared/types';
+import type { AppSettings } from '../../../backend/shared/types';
 import { api } from '../api';
 import { useApp } from '../context/AppContext';
 

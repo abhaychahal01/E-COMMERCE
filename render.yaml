@@ -1,0 +1,69 @@
+services:
+  - type: web
+    name: nova-backend
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: MANAGER_EMAIL
+        sync: false
+      - key: MANAGER_PASSWORD
+        sync: false
+      - key: ANALYST_EMAIL
+        sync: false
+      - key: ANALYST_PASSWORD
+        sync: false
+      - key: AGENT_READ_KEY
+        sync: false
+      - key: AGENT_WRITE_KEY
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: DATABASE_FILE
+        value: /var/data/db.json
+    disk:
+      name: nova-backend-data
+      mountPath: /var/data
+      sizeGB: 1
+
+  - type: web
+    name: nova-mcp
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:mcp
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MCP_READ_KEY
+        sync: false
+      - key: MCP_WRITE_KEY
+        sync: false
+      - key: BACKEND_API_URL
+        sync: false
+      - key: BACKEND_AGENT_READ_KEY
+        sync: false
+      - key: BACKEND_AGENT_WRITE_KEY
+        sync: false
+
+  - type: web
+    name: nova-frontend
+    runtime: static
+    buildCommand: npm ci && npm run build:frontend
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        sync: false
+      - key: VITE_MCP_URL
+        sync: false

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { Product, ProductCategory, WarehouseName } from '../../shared/types';
+import type { Product, ProductCategory, WarehouseName } from '../../../backend/shared/types';
 import { api } from '../api';
 
 const PRODUCT_IMAGES = [

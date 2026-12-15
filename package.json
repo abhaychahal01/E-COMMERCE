@@ -3,17 +3,26 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "dev": "concurrently -n API,WEB -c blue,magenta \"tsx watch server/index.ts\" \"vite\"",
-    "build": "vite build && tsc --noEmit",
-    "start": "tsx server/index.ts",
-    "preview": "vite preview"
+    "dev": "concurrently -n BACKEND,FRONTEND,MCP -c blue,magenta,green \"tsx watch backend/bootstrap.ts\" \"vite --config frontend/vite.config.ts\" \"tsx watch mcp-server/index.ts\"",
+    "build": "npm run build:frontend && tsc --noEmit",
+    "build:frontend": "vite build --config frontend/vite.config.ts",
+    "start": "npm run start:backend",
+    "start:backend": "tsx backend/bootstrap.ts",
+    "start:mcp": "tsx mcp-server/index.ts",
+    "preview": "vite preview --config frontend/vite.config.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^4.21.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.5"
+    "react-router-dom": "^7.1.5",
+    "tsx": "^4.19.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/forms": "^0.5.10",
@@ -26,7 +35,6 @@
     "concurrently": "^9.1.2",
     "postcss": "^8.5.1",
     "tailwindcss": "^3.4.17",
-    "tsx": "^4.19.2",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   }

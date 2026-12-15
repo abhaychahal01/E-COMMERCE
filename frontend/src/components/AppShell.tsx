@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { formatINR, type Order, type Product } from '../../shared/types';
-import { api } from '../api';
+import { formatINR, type Order, type Product } from '../../../backend/shared/types';
+import { api, clearAuth, getSavedUser } from '../api';
 import { useApp } from '../context/AppContext';
 
 const PAGE_META: Record<string, { breadcrumb: string; title: string }> = {
@@ -12,6 +12,7 @@ const PAGE_META: Record<string, { breadcrumb: string; title: string }> = {
   '/analytics': { breadcrumb: 'Sales Analytics', title: 'Sales Analytics' },
   '/ai-assistant': { breadcrumb: 'AI Assistant', title: 'AI Assistant' },
   '/agents': { breadcrumb: 'Agent Management', title: 'Agent Management' },
+  '/integrations': { breadcrumb: 'Agent Access', title: 'Agent API & MCP' },
   '/settings': { breadcrumb: 'Settings', title: 'Workspace Settings' },
 };
 
@@ -33,6 +34,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     useApp();
 
   const meta = PAGE_META[location.pathname] || PAGE_META['/'];
+  const currentUser = getSavedUser();
 
   useEffect(() => {
     setSidebarOpen(false);
@@ -88,7 +90,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Left Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between min-h-screen transform transition-transform duration-surface-enter ease-surface-enter lg:translate-x-0 lg:static ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between min-h-screen overflow-y-auto transform transition-transform duration-surface-enter ease-surface-enter lg:translate-x-0 lg:static ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -236,7 +238,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </NavLink>
 
-            <NavLink to="/agents" className={navItemClass}>
+            {currentUser?.role === 'Admin' && <NavLink to="/agents" className={navItemClass}>
               {({ isActive }) => (
                 <span className="flex items-center gap-3">
                   <span
@@ -249,9 +251,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span>Agent Management</span>
                 </span>
               )}
-            </NavLink>
+            </NavLink>}
 
-            <NavLink to="/settings" className={navItemClass}>
+            {currentUser?.role === 'Admin' && <NavLink to="/integrations" className={navItemClass}>
+              {({ isActive }) => (
+                <span className="flex items-center gap-3">
+                  <span className="material-symbols-outlined text-[20px]" style={isActive ? { fontVariationSettings: "'FILL' 1" } : undefined} aria-hidden="true">hub</span>
+                  <span>Agent API &amp; MCP</span>
+                </span>
+              )}
+            </NavLink>}
+
+            {currentUser?.role === 'Admin' && <NavLink to="/settings" className={navItemClass}>
               {({ isActive }) => (
                 <span className="flex items-center gap-3">
                   <span
@@ -264,7 +275,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span>Settings</span>
                 </span>
               )}
-            </NavLink>
+            </NavLink>}
           </nav>
         </div>
 
@@ -299,11 +310,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Navbar */}
-        <header className="h-16 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="flex items-center gap-3">
+        <header className="min-h-16 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant px-3 sm:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 sm:gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 w-full md:w-auto md:flex-1">
             <button
               type="button"
-              className="lg:hidden p-2 rounded border border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container-low"
+              className="lg:hidden p-2 rounded-md border border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container-low shrink-0"
               aria-label="Open navigation"
               onClick={() => setSidebarOpen(true)}
             >
@@ -318,15 +329,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span aria-hidden="true">/</span>
                 <span className="text-light-on-surface dark:text-dark-on-surface">{meta.breadcrumb}</span>
               </nav>
-              <h1 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-tight">
+              <h1 className="font-headline text-title-md sm:text-title-lg text-light-on-surface dark:text-dark-on-surface leading-tight truncate">
                 {meta.title}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 min-w-0 w-full md:w-auto">
             {/* Global Search Bar */}
-            <div ref={searchRef} className="relative hidden md:block w-64 xl:w-80">
+            <div ref={searchRef} className="relative hidden md:block w-56 lg:w-64 xl:w-80 min-w-0">
               <label className="relative flex items-center w-full">
                 <span className="sr-only font-body text-label-md">Global search</span>
                 <span
@@ -345,7 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </label>
 
               {searchResults && (
-                <div className="absolute right-0 mt-2 w-96 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg p-3 z-50 flex flex-col gap-3">
+                <div className="absolute right-0 mt-2 w-96 max-w-[calc(100vw-2rem)] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg shadow-lg p-3 z-50 flex flex-col gap-3">
                   {searchResults.products.length === 0 &&
                   searchResults.orders.length === 0 &&
                   searchResults.warehouses.length === 0 ? (
@@ -435,7 +446,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg z-50 overflow-hidden">
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-2rem)] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg shadow-lg z-50 overflow-hidden">
                   <div className="px-4 py-3 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between">
                     <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
                       Notifications ({unreadCount} unread)
@@ -486,22 +497,34 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="w-9 h-9 rounded-full object-cover border border-light-outline-variant hidden sm:block shrink-0"
             />
 
-            {/* Add Product Button */}
             <button
               type="button"
+              onClick={clearAuth}
+              className="px-2 py-2 sm:px-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant hover:bg-light-surface-container-low font-body text-label-md shrink-0"
+              aria-label="Sign out"
+            >
+              <span className="hidden sm:inline">Sign out</span>
+              <span className="material-symbols-outlined text-[18px] sm:hidden" aria-hidden="true">logout</span>
+            </button>
+
+            {/* Add Product Button */}
+            {currentUser?.role !== 'Analyst' && <button
+              type="button"
               onClick={() => openAddProductModal(null)}
-              className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded bg-light-primary-container text-light-on-primary-container hover:bg-light-primary transition-colors duration-state-change shadow-sm shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-3.5 py-2 rounded-md bg-light-primary-container text-light-on-primary-container hover:bg-light-primary transition-colors duration-state-change shadow-sm shrink-0 whitespace-nowrap"
+              aria-label="Add product"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 add
               </span>
-              <span className="font-body text-label-lg whitespace-nowrap">Add Product</span>
+              <span className="hidden sm:inline font-body text-label-lg whitespace-nowrap">Add product</span>
             </button>
+            }
           </div>
         </header>
 
         {/* Main Workspace */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">{children}</main>
+        <main className="flex-1 min-w-0 p-4 sm:p-6 xl:p-8 max-w-screen-2xl w-full mx-auto flex flex-col gap-5 sm:gap-6">{children}</main>
       </div>
     </div>
   );

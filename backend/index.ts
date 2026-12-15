@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -9,7 +9,7 @@ import {
   type Product,
   type ProductCategory,
   type WarehouseName,
-} from '../shared/types.ts';
+} from './shared/types.ts';
 import {
   addAgentLog,
   addNotification,
@@ -21,11 +21,224 @@ import {
   updateSettings,
 } from './store.ts';
 import { processAgentPrompt } from './agent.ts';
+import { authenticate, authenticateAgentKey, validateAuthConfig, verifyToken, type AgentPermission } from './auth.ts';
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
+app.use(express.text({ type: 'text/csv', limit: '2mb' }));
+
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || 'http://localhost:5173').split(',').map((origin) => origin.trim());
+app.use((req, res, next) => {
+  const origin = req.header('origin');
+  if (origin && allowedOrigins.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  }
+  if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
+  next();
+});
 
 const PORT = Number(process.env.PORT || 3001);
+validateAuthConfig();
+
+const requireAgentAccess: RequestHandler = (req, res, next) => {
+  const header = req.header('authorization') || '';
+  const key = header.startsWith('Bearer ') ? header.slice(7) : req.header('x-agent-key') || '';
+  const permission = authenticateAgentKey(key);
+  if (!permission) {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    res.status(401).json({ error: 'A valid agent API key is required.' });
+    return;
+  }
+  res.locals.agentPermission = permission;
+  next();
+};
+
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+app.post('/api/auth/login', (req, res) => {
+  const ip = req.ip || 'unknown';
+  const now = Date.now();
+  const attempt = loginAttempts.get(ip);
+  if (attempt && attempt.resetAt > now && attempt.count >= 10) {
+    res.status(429).json({ error: 'Too many login attempts. Try again in one minute.' });
+    return;
+  }
+  if (!attempt || attempt.resetAt <= now) loginAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+  else attempt.count += 1;
+  const { email = '', password = '' } = req.body as { email?: string; password?: string };
+  const result = authenticate(email, password);
+  if (!result) {
+    res.status(401).json({ error: 'Email or password is incorrect.' });
+    return;
+  }
+  loginAttempts.delete(ip);
+  res.json(result);
+});
+
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health' || req.path === '/auth/login' || req.path.startsWith('/agent/v1')) return next();
+  const header = req.header('authorization') || '';
+  const user = header.startsWith('Bearer ') ? verifyToken(header.slice(7)) : null;
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in to continue.' });
+    return;
+  }
+  res.locals.user = user;
+  const adminOnly = /^\/(settings|reset|agents)(\/|$)/.test(req.path) && req.method !== 'GET';
+  const canWrite = user.role !== 'Analyst' && (!adminOnly || user.role === 'Admin');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !canWrite) {
+    res.status(403).json({ error: 'Your role does not have permission to make this change.' });
+    return;
+  }
+  next();
+});
+
+app.get('/api/auth/me', (_req, res) => res.json(res.locals.user));
+
+app.use('/api/agent/v1', requireAgentAccess);
+
+app.get('/api/agent/v1/products', (req, res) => {
+  const query = String(req.query.q || '').trim().toLowerCase();
+  const db = loadDb();
+  const products = db.products.filter((product) => !query || product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query));
+  res.json({ count: products.length, products });
+});
+
+app.get('/api/agent/v1/inventory/summary', (_req, res) => {
+  const db = loadDb();
+  const products = db.products;
+  res.json({
+    skuCount: products.length,
+    unitsOnHand: products.reduce((sum, product) => sum + product.stock, 0),
+    inventoryValueINR: products.reduce((sum, product) => sum + product.stock * product.price, 0),
+    lowStockCount: products.filter((product) => product.stock <= product.reorderPoint).length,
+    warehouses: db.warehouses.map((warehouse) => ({ id: warehouse.id, name: warehouse.name, code: warehouse.code })),
+  });
+});
+
+app.get('/api/agent/v1/inventory/low-stock', (req, res) => {
+  const db = loadDb();
+  const warehouse = String(req.query.warehouse || '').toLowerCase();
+  const products = db.products
+    .filter((product) => product.stock <= product.reorderPoint && (!warehouse || product.warehouse.toLowerCase() === warehouse))
+    .map(({ name, sku, stock, reorderPoint, warehouse: location }) => ({ name, sku, stock, reorderPoint, warehouse: location }));
+  res.json({ count: products.length, products });
+});
+
+app.get('/api/agent/v1/sales/summary', (_req, res) => {
+  const orders = loadDb().orders.filter((order) => order.status !== 'Cancelled');
+  const revenue = orders.reduce((sum, order) => sum + order.total, 0);
+  res.json({
+    orderCount: orders.length,
+    grossRevenueINR: revenue,
+    averageOrderValueINR: orders.length ? Math.round(revenue / orders.length) : 0,
+    byStatus: Object.fromEntries(['Processing', 'Shipped', 'Fulfilled'].map((status) => [status, orders.filter((order) => order.status === status).length])),
+  });
+});
+
+app.post('/api/agent/v1/inventory/:sku/adjust', (req, res) => {
+  const permission = res.locals.agentPermission as AgentPermission;
+  if (permission !== 'write') { res.status(403).json({ error: 'This agent key is read-only.' }); return; }
+  const { delta } = req.body as { delta?: number };
+  if (typeof delta !== 'number' || !Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100_000) { res.status(400).json({ error: 'delta must be a non-zero whole number within ±100000.' }); return; }
+  const db = loadDb();
+  const product = db.products.find((item) => item.sku.toLowerCase() === req.params.sku.toLowerCase());
+  if (!product) { res.status(404).json({ error: 'SKU not found.' }); return; }
+  const updated = updateProductStock(db, product.id, delta, 'Agent API stock adjustment');
+  saveDb(db);
+  res.json({ sku: updated!.sku, name: updated!.name, stock: updated!.stock, warehouse: updated!.warehouse });
+});
+
+app.get('/api/agent/v1/openapi.json', (_req, res) => {
+  res.json({
+    openapi: '3.1.0',
+    info: { title: 'NOVA Agent API', version: '1.0.0' },
+    servers: [{ url: '/api/agent/v1' }],
+    security: [{ bearerAuth: [] }],
+    components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } } },
+    paths: {
+      '/products': { get: { summary: 'List/search products', parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] } },
+      '/inventory/summary': { get: { summary: 'Inventory summary' } },
+      '/inventory/low-stock': { get: { summary: 'Low stock products' } },
+      '/sales/summary': { get: { summary: 'Sales summary' } },
+      '/inventory/{sku}/adjust': { post: { summary: 'Adjust stock (write key required)' } },
+    },
+  });
+});
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '"' && quoted && text[i + 1] === '"') { cell += '"'; i += 1; }
+    else if (char === '"') quoted = !quoted;
+    else if (char === ',' && !quoted) { row.push(cell.trim()); cell = ''; }
+    else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = []; cell = '';
+    } else cell += char;
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+function csvCell(value: unknown) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+app.post('/api/import/inventory', (req, res) => {
+  if (typeof req.body !== 'string') { res.status(400).json({ error: 'Upload a CSV file.' }); return; }
+  const rows = parseCsv(req.body);
+  if (rows.length < 2) { res.status(400).json({ error: 'CSV must include a header and at least one inventory row.' }); return; }
+  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z]/g, ''));
+  const skuCol = headers.indexOf('sku');
+  const stockCol = headers.findIndex((h) => ['stock', 'stockqty', 'quantity'].includes(h));
+  const reorderCol = headers.findIndex((h) => ['reorderpoint', 'reorderlevel'].includes(h));
+  if (skuCol < 0 || stockCol < 0) { res.status(400).json({ error: 'CSV headers must include SKU and Stock.' }); return; }
+  const db = loadDb();
+  let updated = 0;
+  const errors: string[] = [];
+  rows.slice(1).forEach((row, index) => {
+    const sku = row[skuCol]?.toUpperCase();
+    const stock = Number(row[stockCol]);
+    const product = db.products.find((item) => item.sku.toUpperCase() === sku);
+    if (!product) { errors.push(`Row ${index + 2}: SKU ${sku || '(blank)'} was not found.`); return; }
+    if (!Number.isInteger(stock) || stock < 0) { errors.push(`Row ${index + 2}: stock must be a non-negative whole number.`); return; }
+    if (reorderCol >= 0 && row[reorderCol] !== '') {
+      const reorderPoint = Number(row[reorderCol]);
+      if (!Number.isInteger(reorderPoint) || reorderPoint < 0) { errors.push(`Row ${index + 2}: reorder point must be a non-negative whole number.`); return; }
+      product.reorderPoint = reorderPoint;
+    }
+    product.stock = stock;
+    product.updatedAt = new Date().toISOString();
+    updated += 1;
+  });
+  if (updated) saveDb(db);
+  res.json({ updated, errors });
+});
+
+app.get('/api/export/inventory.csv', (_req, res) => {
+  const db = loadDb();
+  const lines = [['SKU', 'Product', 'Warehouse', 'Stock', 'ReorderPoint'], ...db.products.map((p) => [p.sku, p.name, p.warehouse, p.stock, p.reorderPoint])];
+  res.type('text/csv').attachment('nova-inventory.csv').send(lines.map((row) => row.map(csvCell).join(',')).join('\r\n'));
+});
+
+app.get('/api/export/sales.csv', (_req, res) => {
+  const db = loadDb();
+  const lines = [['Order ID', 'Created At', 'Customer', 'Channel', 'Status', 'Total INR'], ...db.orders.map((o) => [o.id, o.createdAt, o.customer, o.channel, o.status, o.total])];
+  res.type('text/csv').attachment('nova-sales.csv').send(lines.map((row) => row.map(csvCell).join(',')).join('\r\n'));
+});
 
 function computeDashboard(range: DateRangeKey = '30d') {
   const db = loadDb();

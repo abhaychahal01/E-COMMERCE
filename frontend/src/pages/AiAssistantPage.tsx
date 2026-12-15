@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ChatMessage } from '../../shared/types';
+import type { ChatMessage } from '../../../backend/shared/types';
 import { api } from '../api';
 import { useApp } from '../context/AppContext';
 

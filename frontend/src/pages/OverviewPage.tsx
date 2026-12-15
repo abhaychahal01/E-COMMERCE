@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { formatINR, type DateRangeKey } from '../../shared/types';
+import { formatINR, type DateRangeKey } from '../../../backend/shared/types';
 import { api, type DashboardData } from '../api';
 import { OrderStatusBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';
