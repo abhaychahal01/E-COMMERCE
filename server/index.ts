@@ -1,0 +1,560 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  getStockStatus,
+  type DateRangeKey,
+  type Order,
+  type OrderStatus,
+  type Product,
+  type ProductCategory,
+  type WarehouseName,
+} from '../shared/types.ts';
+import {
+  addAgentLog,
+  addNotification,
+  loadDb,
+  resetDb,
+  saveDb,
+  updateOrderStatus,
+  updateProductStock,
+  updateSettings,
+} from './store.ts';
+import { processAgentPrompt } from './agent.ts';
+
+const app = express();
+app.use(express.json());
+
+const PORT = Number(process.env.PORT || 3001);
+
+function computeDashboard(range: DateRangeKey = '30d') {
+  const db = loadDb();
+  const totalProducts = 1236 + db.products.length; // Base catalog + live active SKUs (1248 initially)
+  const liveInventoryValue = db.products.reduce((sum, p) => sum + p.price * p.stock, 0);
+  const inventoryValue = 696144 + liveInventoryValue; // ₹24,85,000 initially and updates live with stock changes!
+  const lowStockProducts = db.products.filter((p) => p.stock <= p.reorderPoint);
+  const criticalCount = db.products.filter((p) => p.stock <= 6).length;
+
+  const activeOrders = db.orders.filter((o) => o.status !== 'Cancelled');
+  const liveOrdersRevenue = activeOrders.reduce((sum, o) => sum + o.total, 0);
+
+  const rangeConfigs: Record<
+    DateRangeKey,
+    {
+      salesBase: number;
+      delta: string;
+      ordersNote: string;
+      series: { label: string; sales: number; target: number }[];
+    }
+  > = {
+    '30d': {
+      salesBase: 363048,
+      delta: '+12.4%',
+      ordersNote: `${300 + activeOrders.length} orders fulfilled in 30 days`,
+      series: [
+        { label: 'Jul', sales: 410000, target: 450000 },
+        { label: 'Aug', sales: 540000, target: 500000 },
+        { label: 'Sep', sales: 610000, target: 575000 },
+        { label: 'Oct', sales: 715000, target: 645000 },
+        { label: 'Nov', sales: 790000, target: 730000 },
+        { label: 'Dec', sales: 363048 + liveOrdersRevenue, target: 785000 },
+      ],
+    },
+    '7d': {
+      salesBase: -185000,
+      delta: '+8.9%',
+      ordersNote: `${activeOrders.length} recent orders in 7 days`,
+      series: [
+        { label: 'Mon', sales: 38000, target: 40000 },
+        { label: 'Tue', sales: 44000, target: 42000 },
+        { label: 'Wed', sales: 41000, target: 44000 },
+        { label: 'Thu', sales: 52000, target: 46000 },
+        { label: 'Fri', sales: 59000, target: 50000 },
+        { label: 'Sat', sales: 64000, target: 54000 },
+      ],
+    },
+    q4: {
+      salesBase: 1873048,
+      delta: '+19.2%',
+      ordersNote: `${910 + activeOrders.length} orders in Q4 2026`,
+      series: [
+        { label: 'Jul', sales: 520000, target: 500000 },
+        { label: 'Aug', sales: 610000, target: 580000 },
+        { label: 'Sep', sales: 690000, target: 650000 },
+        { label: 'Oct', sales: 760000, target: 710000 },
+        { label: 'Nov', sales: 820000, target: 760000 },
+        { label: 'Dec', sales: 845000, target: 800000 },
+      ],
+    },
+    ytd: {
+      salesBase: 6420000,
+      delta: '+24.6%',
+      ordersNote: `${2840 + activeOrders.length} orders year-to-date`,
+      series: [
+        { label: 'Feb', sales: 490000, target: 470000 },
+        { label: 'Apr', sales: 580000, target: 550000 },
+        { label: 'Jun', sales: 650000, target: 610000 },
+        { label: 'Aug', sales: 720000, target: 670000 },
+        { label: 'Oct', sales: 785000, target: 730000 },
+        { label: 'Dec', sales: 845000, target: 790000 },
+      ],
+    },
+  };
+
+  const rc = rangeConfigs[range] || rangeConfigs['30d'];
+  const totalSales = Math.max(120000, rc.salesBase + liveOrdersRevenue);
+
+  // Category distribution from live products
+  const categories: ProductCategory[] = ['Footwear', 'Audio & Tech', 'Wearables', 'Workspace'];
+  const catWeights: Record<ProductCategory, number> = {
+    Footwear: 0,
+    'Audio & Tech': 0,
+    Wearables: 0,
+    Workspace: 0,
+  };
+  for (const p of db.products) {
+    catWeights[p.category] = (catWeights[p.category] || 0) + Math.max(10, p.stock + 20);
+  }
+  const sumW = Object.values(catWeights).reduce((a, b) => a + b, 0) || 1;
+  const distribution = categories.map((cat) => {
+    const pct = Math.round((catWeights[cat] / sumW) * 100);
+    const count = Math.round((pct / 100) * totalProducts);
+    return { category: cat, percentage: pct, count };
+  });
+
+  return {
+    kpis: {
+      totalProducts,
+      inventoryValue,
+      totalSales,
+      salesDelta: rc.delta,
+      salesNote: rc.ordersNote,
+      lowStockCount: lowStockProducts.length,
+      criticalCount,
+    },
+    salesSeries: rc.series,
+    distribution,
+    recentOrders: db.orders.slice(0, 5),
+    lowStockAlerts: lowStockProducts.slice(0, 5),
+    pendingOrdersCount: db.orders.filter((o) => o.status === 'Processing' || o.status === 'Shipped').length,
+    totalOrdersCount: db.orders.length,
+  };
+}
+
+// Dashboard
+app.get('/api/dashboard', (req, res) => {
+  const range = (req.query.range as DateRangeKey) || '30d';
+  res.json(computeDashboard(range));
+});
+
+// Global search
+app.get('/api/search', (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const db = loadDb();
+  if (!q) {
+    res.json({ products: [], orders: [], warehouses: [] });
+    return;
+  }
+  res.json({
+    products: db.products
+      .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.category.toLowerCase().includes(q))
+      .slice(0, 5),
+    orders: db.orders
+      .filter((o) => o.id.toLowerCase().includes(q) || o.customer.toLowerCase().includes(q) || o.city.toLowerCase().includes(q))
+      .slice(0, 4),
+    warehouses: db.warehouses.filter(
+      (w) => w.displayName.toLowerCase().includes(q) || w.code.toLowerCase().includes(q)
+    ),
+  });
+});
+
+// Products CRUD
+app.get('/api/products', (_req, res) => {
+  const db = loadDb();
+  res.json({ products: db.products, totalCatalogCount: 1236 + db.products.length });
+});
+
+app.post('/api/products', (req, res) => {
+  const db = loadDb();
+  const body = req.body as Partial<Product>;
+  if (!body.name || !body.sku) {
+    res.status(400).json({ error: 'Product name and SKU are required.' });
+    return;
+  }
+  const newProduct: Product = {
+    id: Date.now(),
+    name: String(body.name).trim(),
+    sku: String(body.sku).trim().toUpperCase(),
+    category: (body.category as ProductCategory) || 'Footwear',
+    price: Math.max(1, Number(body.price) || 1999),
+    stock: Math.max(0, Number(body.stock) || 0),
+    reorderPoint: Math.max(1, Number(body.reorderPoint) || db.settings.defaultReorderPoint),
+    warehouse: (body.warehouse as WarehouseName) || 'Mumbai Central',
+    velocityPerDay: Number(body.velocityPerDay) || 3.5,
+    image: body.image || '/images/prod_nike_air_max.jpg',
+    updatedAt: new Date().toISOString(),
+  };
+  db.products.unshift(newProduct);
+  addNotification(db, {
+    title: `Product Added: ${newProduct.name}`,
+    message: `SKU ${newProduct.sku} created with ${newProduct.stock} units in ${newProduct.warehouse}.`,
+    type: 'info',
+    link: '/products',
+  });
+  saveDb(db);
+  res.status(201).json(newProduct);
+});
+
+app.put('/api/products/:id', (req, res) => {
+  const db = loadDb();
+  const id = Number(req.params.id);
+  const idx = db.products.findIndex((p) => p.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Product not found' });
+    return;
+  }
+  const existing = db.products[idx];
+  const body = req.body as Partial<Product>;
+  const updated: Product = {
+    ...existing,
+    name: body.name !== undefined ? String(body.name).trim() : existing.name,
+    sku: body.sku !== undefined ? String(body.sku).trim().toUpperCase() : existing.sku,
+    category: body.category || existing.category,
+    price: body.price !== undefined ? Math.max(1, Number(body.price)) : existing.price,
+    stock: body.stock !== undefined ? Math.max(0, Number(body.stock)) : existing.stock,
+    reorderPoint: body.reorderPoint !== undefined ? Math.max(1, Number(body.reorderPoint)) : existing.reorderPoint,
+    warehouse: body.warehouse || existing.warehouse,
+    image: body.image || existing.image,
+    updatedAt: new Date().toISOString(),
+  };
+  db.products[idx] = updated;
+  saveDb(db);
+  res.json(updated);
+});
+
+app.delete('/api/products/:id', (req, res) => {
+  const db = loadDb();
+  const id = Number(req.params.id);
+  const before = db.products.length;
+  db.products = db.products.filter((p) => p.id !== id);
+  if (db.products.length === before) {
+    res.status(404).json({ error: 'Product not found' });
+    return;
+  }
+  saveDb(db);
+  res.json({ deleted: true });
+});
+
+app.post('/api/products/bulk-restock', (req, res) => {
+  const db = loadDb();
+  const { ids, delta = 25 } = req.body as { ids: number[]; delta?: number };
+  if (!Array.isArray(ids)) {
+    res.status(400).json({ error: 'ids array required' });
+    return;
+  }
+  const updated: Product[] = [];
+  for (const id of ids) {
+    const p = updateProductStock(db, id, delta, 'Bulk catalog restock');
+    if (p) updated.push(p);
+  }
+  saveDb(db);
+  res.json({ updated });
+});
+
+// Inventory & Warehouses
+app.get('/api/inventory', (_req, res) => {
+  const db = loadDb();
+  const warehouses = db.warehouses.map((w) => {
+    const items = db.products.filter((p) => p.warehouse === w.name);
+    const totalUnits = items.reduce((s, p) => s + p.stock, 0);
+    const lowCount = items.filter((p) => p.stock <= p.reorderPoint).length;
+    const capacityPct = Math.min(99, Math.max(12, Math.round((totalUnits / w.maxUnits) * 100)));
+    return {
+      ...w,
+      skuCount: items.length,
+      totalUnits,
+      lowCount,
+      capacityPct,
+    };
+  });
+  res.json({
+    warehouses,
+    items: db.products,
+    lowStockTotal: db.products.filter((p) => p.stock <= p.reorderPoint).length,
+  });
+});
+
+app.post('/api/inventory/:id/adjust', (req, res) => {
+  const db = loadDb();
+  const id = Number(req.params.id);
+  const { delta, reorderPoint } = req.body as { delta?: number; reorderPoint?: number };
+  const prod = db.products.find((p) => p.id === id);
+  if (!prod) {
+    res.status(404).json({ error: 'Inventory item not found' });
+    return;
+  }
+  if (typeof reorderPoint === 'number' && reorderPoint >= 1) {
+    prod.reorderPoint = reorderPoint;
+  }
+  if (typeof delta === 'number' && delta !== 0) {
+    updateProductStock(db, id, delta, 'Warehouse console adjustment');
+  }
+  saveDb(db);
+  res.json(prod);
+});
+
+// Orders
+app.get('/api/orders', (_req, res) => {
+  const db = loadDb();
+  res.json({ orders: db.orders });
+});
+
+app.post('/api/orders', (req, res) => {
+  const db = loadDb();
+  const { customer, email, city, channel, productId, qty } = req.body as {
+    customer: string;
+    email?: string;
+    city: string;
+    channel?: Order['channel'];
+    productId: number;
+    qty: number;
+  };
+  const product = db.products.find((p) => p.id === Number(productId));
+  if (!product || !customer) {
+    res.status(400).json({ error: 'Valid customer and product are required.' });
+    return;
+  }
+  const safeQty = Math.max(1, Number(qty) || 1);
+  const nextNum = 9483 + db.orders.length - 12;
+  const newOrder: Order = {
+    id: `#SP-${nextNum}`,
+    customer: customer.trim(),
+    email: (email || `${customer.toLowerCase().replace(/\s+/g, '.')}@example.in`).trim(),
+    city: (city || 'Mumbai').trim(),
+    warehouse: product.warehouse,
+    channel: channel || 'Web Store',
+    status: 'Processing',
+    items: [
+      {
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku,
+        qty: safeQty,
+        unitPrice: product.price,
+      },
+    ],
+    total: product.price * safeQty,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (product.stock > 0) {
+    updateProductStock(db, product.id, -Math.min(product.stock, safeQty), `Order ${newOrder.id}`);
+  }
+  db.orders.unshift(newOrder);
+  addNotification(db, {
+    title: `New Order ${newOrder.id}`,
+    message: `${newOrder.customer} placed an order for ₹${newOrder.total.toLocaleString('en-IN')}.`,
+    type: 'info',
+    link: '/orders',
+  });
+  saveDb(db);
+  res.status(201).json(newOrder);
+});
+
+app.patch('/api/orders/:id/status', (req, res) => {
+  const db = loadDb();
+  const id = decodeURIComponent(req.params.id);
+  const { status } = req.body as { status: OrderStatus };
+  const updated = updateOrderStatus(db, id, status);
+  if (!updated) {
+    res.status(404).json({ error: 'Order not found' });
+    return;
+  }
+  saveDb(db);
+  res.json(updated);
+});
+
+// Sales Analytics
+app.get('/api/analytics', (_req, res) => {
+  const db = loadDb();
+  const validOrders = db.orders.filter((o) => o.status !== 'Cancelled');
+  const totalOrderValue = validOrders.reduce((s, o) => s + o.total, 0);
+  const fulfilled = validOrders.filter((o) => o.status === 'Fulfilled').length;
+  const fulfillmentRate = validOrders.length ? Math.round((fulfilled / validOrders.length) * 100) : 100;
+
+  const byChannel = ['Web Store', 'Mobile App', 'B2B Portal'].map((channel) => {
+    const matching = validOrders.filter((o) => o.channel === channel);
+    const revenue = matching.reduce((s, o) => s + o.total, 0);
+    return {
+      channel,
+      orders: matching.length,
+      revenue,
+      share: totalOrderValue ? Math.round((revenue / totalOrderValue) * 100) : 0,
+    };
+  });
+
+  const byCategory = (['Footwear', 'Audio & Tech', 'Wearables', 'Workspace'] as ProductCategory[]).map(
+    (category) => {
+      const catProducts = db.products.filter((p) => p.category === category);
+      const estMonthlyUnits = catProducts.reduce((s, p) => s + p.velocityPerDay * 30, 0);
+      const estRevenue = catProducts.reduce((s, p) => s + p.velocityPerDay * 30 * p.price * 0.15, 0);
+      return {
+        category,
+        skuCount: catProducts.length,
+        estMonthlyUnits: Math.round(estMonthlyUnits),
+        estRevenue: Math.round(estRevenue),
+      };
+    }
+  );
+
+  const topProducts = [...db.products]
+    .sort((a, b) => b.velocityPerDay * b.price - a.velocityPerDay * a.price)
+    .map((p) => ({
+      ...p,
+      status: getStockStatus(p.stock, p.reorderPoint),
+      estWeeklyRevenue: Math.round(p.velocityPerDay * 7 * p.price),
+    }));
+
+  res.json({
+    summary: {
+      grossRevenue: 363048 + totalOrderValue,
+      avgOrderValue: validOrders.length ? Math.round(totalOrderValue / validOrders.length) : 0,
+      fulfillmentRate,
+      activeOrders: validOrders.length,
+    },
+    byChannel,
+    byCategory,
+    topProducts,
+  });
+});
+
+// AI Assistant
+app.get('/api/ai/chat', (_req, res) => {
+  const db = loadDb();
+  res.json({ messages: db.chatMessages });
+});
+
+app.post('/api/ai/chat', (req, res) => {
+  const db = loadDb();
+  const prompt = String(req.body?.prompt || '').trim();
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required' });
+    return;
+  }
+  const userMsg = {
+    id: `msg-${Date.now()}-u`,
+    role: 'user' as const,
+    text: prompt,
+    timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+  };
+  const assistantMsg = processAgentPrompt(db, prompt);
+  db.chatMessages.push(userMsg, assistantMsg);
+  saveDb(db);
+  res.json({ userMsg, assistantMsg, messages: db.chatMessages });
+});
+
+app.delete('/api/ai/chat', (_req, res) => {
+  const db = loadDb();
+  db.chatMessages = [];
+  saveDb(db);
+  res.json({ cleared: true });
+});
+
+// Agents
+app.get('/api/agents', (_req, res) => {
+  const db = loadDb();
+  res.json({ agents: db.agents, logs: db.agentLogs });
+});
+
+app.patch('/api/agents/:id', (req, res) => {
+  const db = loadDb();
+  const agent = db.agents.find((a) => a.id === req.params.id);
+  if (!agent) {
+    res.status(404).json({ error: 'Agent not found' });
+    return;
+  }
+  if (typeof req.body.enabled === 'boolean') agent.enabled = req.body.enabled;
+  if (typeof req.body.autoApproveThreshold === 'number') {
+    agent.autoApproveThreshold = Math.max(1, req.body.autoApproveThreshold);
+  }
+  addAgentLog(db, {
+    agentId: agent.id,
+    agentName: agent.name,
+    action: agent.enabled ? 'Agent Activated' : 'Agent Paused',
+    detail: `Auto-approve threshold set to ${agent.autoApproveThreshold} units.`,
+    severity: 'info',
+  });
+  saveDb(db);
+  res.json(agent);
+});
+
+app.post('/api/agents/scan', (_req, res) => {
+  const db = loadDb();
+  const lowItems = db.products.filter((p) => p.stock <= p.reorderPoint);
+  for (const agent of db.agents.filter((a) => a.enabled)) {
+    agent.lastRun = 'Just now';
+    agent.actionsExecuted += 1;
+  }
+  addAgentLog(db, {
+    agentId: 'agent-restock',
+    agentName: 'Auto-Restock Sentinel',
+    action: `Full Workspace Scan Complete`,
+    detail: `Scanned ${db.products.length} SKUs across 3 hubs. Found ${lowItems.length} items below safety threshold.`,
+    severity: lowItems.length > 0 ? 'warning' : 'success',
+  });
+  addNotification(db, {
+    title: 'Agent Scan Complete',
+    message: `Detected ${lowItems.length} low-stock SKUs requiring replenishment review.`,
+    type: lowItems.length > 0 ? 'warning' : 'success',
+    link: '/ai-assistant',
+  });
+  saveDb(db);
+  res.json({ agents: db.agents, logs: db.agentLogs, lowCount: lowItems.length });
+});
+
+// Notifications
+app.get('/api/notifications', (_req, res) => {
+  const db = loadDb();
+  res.json({ notifications: db.notifications });
+});
+
+app.post('/api/notifications/read-all', (_req, res) => {
+  const db = loadDb();
+  db.notifications.forEach((n) => {
+    n.read = true;
+  });
+  saveDb(db);
+  res.json({ notifications: db.notifications });
+});
+
+// Settings
+app.get('/api/settings', (_req, res) => {
+  const db = loadDb();
+  res.json(db.settings);
+});
+
+app.put('/api/settings', (req, res) => {
+  const db = loadDb();
+  const updated = updateSettings(db, req.body);
+  saveDb(db);
+  res.json(updated);
+});
+
+app.post('/api/reset', (_req, res) => {
+  const seeded = resetDb();
+  res.json({ reset: true, settings: seeded.settings });
+});
+
+// Serve production build if dist/ exists
+const distDir = path.resolve(process.cwd(), 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.listen(PORT, () => {
+  loadDb();
+  console.log(`StockPilot API running on http://localhost:${PORT}`);
+});
